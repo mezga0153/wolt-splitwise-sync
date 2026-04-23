@@ -2,7 +2,7 @@ const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
-const dns = require('dns').promises;
+const net = require('net');
 const logger = require('./logger');
 
 const USER_DATA_DIR = path.resolve(__dirname, 'wolt-chrome-profile');
@@ -356,21 +356,22 @@ const extractBearerFromBrowser = async () => {
 };
 
 /**
- * Check if wolt.com is reachable. Returns false when the machine has no internet
- * (e.g. sleeping, no network). Uses a 5-second timeout.
+ * Check if wolt.com is reachable by opening a real TCP connection.
+ * DNS-only checks can be fooled by the OS cache when offline.
+ * Returns false when the machine has no internet (e.g. sleeping, no network).
  */
-const checkInternetConnection = async () => {
-    try {
-        await Promise.race([
-            dns.lookup('wolt.com'),
-            new Promise((_, reject) =>
-                setTimeout(() => reject(new Error('DNS timeout')), 5000)
-            ),
-        ]);
-        return true;
-    } catch (_) {
-        return false;
-    }
+const checkInternetConnection = () => {
+    return new Promise((resolve) => {
+        const socket = new net.Socket();
+        const done = (result) => {
+            socket.destroy();
+            resolve(result);
+        };
+        socket.setTimeout(5000);
+        socket.connect(443, 'wolt.com', () => done(true));
+        socket.on('error', () => done(false));
+        socket.on('timeout', () => done(false));
+    });
 };
 
 /**
