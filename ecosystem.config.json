@@ -1,19 +1,40 @@
 {
-  "apps": [{
-    "name": "wolt-splitwise-sync",
-    "script": "./split.js",
-    "interpreter": "node",
-    "instances": 1,
-    "autorestart": false,
-    "watch": false,
-    "max_memory_restart": "200M",
-    "cron_restart": "15 * * * *",
-    "error_file": "./logs/pm2-error.log",
-    "out_file": "./logs/pm2-output.log",
-    "log_date_format": "YYYY-MM-DD HH:mm:ss Z",
-    "merge_logs": true,
-    "env": {
-      "NODE_ENV": "production"
+  "apps": [
+    {
+      "name": "wolt-sync-hourly",
+      "script": "./split.js",
+      "interpreter": "node",
+      "instances": 1,
+      "exec_mode": "fork",
+      "autorestart": false,
+      "watch": false,
+      "max_memory_restart": "200M",
+      "cron_restart": "0 10,11,14,15,16,17,18,19,20,21,22,23 * * *",
+      "error_file": "./logs/pm2-error.log",
+      "out_file": "./logs/pm2-output.log",
+      "log_date_format": "YYYY-MM-DD HH:mm:ss Z",
+      "merge_logs": true,
+      "env": {
+        "NODE_ENV": "production"
+      }
+    },
+    {
+      "name": "wolt-sync-lunch",
+      "script": "./split.js",
+      "interpreter": "node",
+      "instances": 1,
+      "exec_mode": "fork",
+      "autorestart": false,
+      "watch": false,
+      "max_memory_restart": "200M",
+      "cron_restart": "0,15,30,45 12,13 * * *",
+      "error_file": "./logs/pm2-error.log",
+      "out_file": "./logs/pm2-output.log",
+      "log_date_format": "YYYY-MM-DD HH:mm:ss Z",
+      "merge_logs": true,
+      "env": {
+        "NODE_ENV": "production"
+      }
     }
-  }]
+  ]
 }

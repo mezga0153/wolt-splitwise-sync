@@ -28,7 +28,32 @@ PM2 is a process manager for Node.js - super simple and handles everything for y
    ```
    This ensures your sync process restarts automatically after reboots.
 
-5. **Done!** 🎉 It will now run every hour at the top of the hour (12:00, 13:00, etc.)
+5. **Done!** 🎉 See the schedule below.
+
+### The Schedule
+
+`ecosystem.config.json` defines **two** PM2 apps that run the same `split.js`. Their
+hours never overlap, so only one is ever running:
+
+| App | Cron | When it runs |
+|-----|------|--------------|
+| `wolt-sync-hourly` | `0 10,11,14,15,...,23 * * *` | Hourly at :00, from 10:00 to 23:00 |
+| `wolt-sync-lunch`  | `0,15,30,45 12,13 * * *` | Every 15 min, 12:00 to 13:45 |
+
+Together they cover every 15 minutes across the 12:00–14:00 lunch window (14:00 is
+the hourly app's slot). **Nothing runs between 00:00 and 09:59.** That's 20 runs a day.
+
+⚠️ The hourly app enumerates its hours instead of writing `10,11,14-23` because PM2's
+cron parser (croner) rejects a range and a comma list in the same field —
+`Range with stepping cannot coexist with ,`. PM2 fails **silently** on this: it
+prints `[PM2] cron restart at <pattern>` and exits 1 with no error, starting nothing.
+If `pm2 start` seems to do nothing, check your cron pattern first.
+
+Both apps use `autorestart: false` — `split.js` is a one-shot script that exits when
+it's done, so PM2 must NOT restart it on exit. It sits in `stopped` status between
+runs; that is normal and expected. If you ever see it restarting in a tight loop,
+it was started ad-hoc (`pm2 start split.js`) instead of from the ecosystem file,
+which turns `autorestart` back on.
 
 ### Managing with PM2:
 
@@ -37,24 +62,16 @@ PM2 is a process manager for Node.js - super simple and handles everything for y
 pm2 list
 ```
 
-**View logs (live):**
+**View logs (live, both apps share the same log files):**
 ```bash
-pm2 logs wolt-splitwise-sync
+pm2 logs
 ```
 
-**Stop it:**
+**Stop / start / restart everything:**
 ```bash
-pm2 stop wolt-splitwise-sync
-```
-
-**Start it again:**
-```bash
-pm2 start wolt-splitwise-sync
-```
-
-**Restart it:**
-```bash
-pm2 restart wolt-splitwise-sync
+pm2 stop  wolt-sync-hourly wolt-sync-lunch
+pm2 start wolt-sync-hourly wolt-sync-lunch
+pm2 restart wolt-sync-hourly wolt-sync-lunch
 ```
 
 **Run it now (without waiting):**
@@ -66,23 +83,28 @@ node split.js
 
 **Remove from PM2:**
 ```bash
-pm2 delete wolt-splitwise-sync
+pm2 delete wolt-sync-hourly wolt-sync-lunch
 ```
 
-**Update cron schedule:**
-Edit `ecosystem.config.json` and change the `cron_restart` line, then:
+**Update the schedule:**
+Edit the `cron_restart` lines in `ecosystem.config.json`, then re-register:
 ```bash
-pm2 restart wolt-splitwise-sync --update-env
+pm2 delete wolt-sync-hourly wolt-sync-lunch
+pm2 start ecosystem.config.json
+pm2 save
 ```
+Note that `pm2 start ecosystem.config.json` runs every app once immediately. Start
+them one at a time (`--only <name>`) if you want to avoid two concurrent syncs
+racing on `processed_orders.json`.
 
 ### Cron Schedule Examples:
 
 ```json
-"cron_restart": "0 * * * *"    // Every hour at :00
-"cron_restart": "30 * * * *"   // Every hour at :30
-"cron_restart": "0 */2 * * *"  // Every 2 hours
-"cron_restart": "0 12 * * *"   // Every day at 12:00
-"cron_restart": "0 12 * * 1-5" // Weekdays at 12:00
+"cron_restart": "0 * * * *"      // Every hour at :00
+"cron_restart": "30 * * * *"     // Every hour at :30
+"cron_restart": "0 */2 * * *"    // Every 2 hours
+"cron_restart": "0 10-23 * * *"  // Hourly, but not between midnight and 10am
+"cron_restart": "0 12 * * 1-5"   // Weekdays at 12:00
 ```
 
 ---
@@ -144,7 +166,7 @@ For the non-terminal folks:
 - Give Terminal/iTerm "Full Disk Access" in System Preferences → Security & Privacy
 
 **Nothing happens**
-- Check PM2 logs: `pm2 logs wolt-splitwise-sync`
+- Check PM2 logs: `pm2 logs`
 - Make sure Chrome profile exists: `npm run wolt:login`
 
 **Authentication expires**
