@@ -25,7 +25,11 @@ if (command === 'list') {
             const date = new Date(data.processedAt).toLocaleString();
             logger.log(`  ${orderId}`);
             logger.log(`    ├─ Processed: ${date}`);
-            logger.log(`    └─ Order: ${data.orderName || 'N/A'}\n`);
+            if (data.skipped) {
+                logger.log(`    └─ Skipped: ${data.reason || 'no reason recorded'}\n`);
+            } else {
+                logger.log(`    └─ Order: ${data.orderName || 'N/A'}\n`);
+            }
         }
     }
 } else if (command === 'reset') {

@@ -51,6 +51,20 @@ const markOrderAsProcessed = (orderId, orderName = null) => {
 };
 
 /**
+ * Mark an order as permanently skipped so it isn't retried on every run
+ */
+const markOrderAsSkipped = (orderId, reason) => {
+    const processedOrders = loadProcessedOrders();
+    processedOrders[orderId] = {
+        processedAt: new Date().toISOString(),
+        orderName: null,
+        skipped: true,
+        reason: reason,
+    };
+    saveProcessedOrders(processedOrders);
+};
+
+/**
  * Get all processed order IDs
  */
 const getProcessedOrderIds = () => {
@@ -73,6 +87,7 @@ const getStats = () => {
 module.exports = {
     isOrderProcessed,
     markOrderAsProcessed,
+    markOrderAsSkipped,
     getProcessedOrderIds,
     getStats,
 };

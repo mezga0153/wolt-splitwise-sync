@@ -221,8 +221,20 @@ const main = async () => {
         } catch (error) {
             const errorMsg = error instanceof Error ? error.message : String(error);
             logger.error(`❌ Error processing order ${order_id}:`, errorMsg);
+
+            // A missing alias won't fix itself on a retry — mark the order as
+            // skipped so it doesn't fail (and email) on every run from now on
+            if (errorMsg.startsWith('Missing user mapping for:')) {
+                orderTracker.markOrderAsSkipped(order_id, errorMsg);
+                skipCount++;
+                logger.log(`⏭️  Marked order ${order_id} as skipped — it won't be retried.`);
+                logger.log(`   To retry after adding the alias: node manageOrders.js remove ${order_id}\n`);
+                await wait(1000);
+                continue;
+            }
+
             errorCount++;
-            
+
             // Send error notification with more context for auth failures
             const isAuthError = 
                 errorMsg.includes('Failed to obtain bearer token') ||
