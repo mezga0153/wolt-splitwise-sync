@@ -1,7 +1,7 @@
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execSync, execFileSync } = require('child_process');
 const net = require('net');
 const logger = require('./logger');
 
@@ -25,6 +25,18 @@ const CHROME_ARGS = [
     '--disable-software-rasterizer',
     '--disable-gpu-sandbox',
 ];
+
+// Playwright's own default Chrome switches, so a Chrome we start ourselves behaves the same.
+// Not a public export, hence the direct file load. The fallback keeps the two that matter:
+// the profile's cookies are encrypted with the mock keychain, not the real one.
+const PLAYWRIGHT_SWITCHES = (() => {
+    try {
+        const coreDir = path.dirname(require.resolve('playwright-core/package.json'));
+        return require(path.join(coreDir, 'lib/server/chromium/chromiumSwitches.js')).chromiumSwitches(false, 'chrome');
+    } catch (_) {
+        return ['--password-store=basic', '--use-mock-keychain'];
+    }
+})();
 
 /**
  * Kill any zombie Chrome processes that have our profile directory locked.
@@ -65,6 +77,61 @@ const killZombieChromeProcesses = () => {
         }
     } catch (error) {
         logger.error('Error cleaning zombie Chrome:', error.message);
+    }
+};
+
+const getFreePort = () => new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+        const { port } = server.address();
+        server.close(() => resolve(port));
+    });
+});
+
+/**
+ * Start headless Chrome through LaunchServices (`open`) instead of as a child of node, then
+ * attach Playwright over CDP. macOS then treats Chrome as its own app rather than something node
+ * is doing: no "node tried to access data from other apps" notifications, and it starts in the
+ * background without taking focus.
+ * Returns { context, close }.
+ */
+const launchHeadlessChrome = async () => {
+    const port = await getFreePort();
+    execFileSync('open', [
+        '-n', '-g', '-j', '-a', 'Google Chrome', '--args',
+        ...PLAYWRIGHT_SWITCHES,
+        '--headless',
+        '--hide-scrollbars',
+        '--mute-audio',
+        '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4',
+        ...CHROME_ARGS,
+        `--user-data-dir=${USER_DATA_DIR}`,
+        `--remote-debugging-port=${port}`,
+        'about:blank',
+    ], { timeout: 10000 });
+
+    const endpoint = `http://127.0.0.1:${port}`;
+    try {
+        const deadline = Date.now() + 15000;
+        for (;;) {
+            try {
+                if ((await fetch(`${endpoint}/json/version`)).ok) break;
+            } catch (_) {}
+            if (Date.now() > deadline) throw new Error(`Chrome did not open debugging port ${port} within 15s`);
+            await new Promise(resolve => setTimeout(resolve, 200));
+        }
+
+        const browser = await chromium.connectOverCDP(endpoint);
+        const close = async () => {
+            // browser.close() only disconnects from a CDP-attached browser; ask Chrome itself to quit
+            try { await (await browser.newBrowserCDPSession()).send('Browser.close'); } catch (_) {}
+            try { await browser.close(); } catch (_) {}
+        };
+        return { context: browser.contexts()[0], close };
+    } catch (error) {
+        killZombieChromeProcesses();
+        throw error;
     }
 };
 
@@ -172,43 +239,109 @@ const invalidateCachedToken = () => {
 };
 
 /**
- * Opens a browser for manual login and saves the session state.
+ * True while `woltAuth.js login` is running, so scheduled syncs leave its Chrome window alone.
+ */
+const isLoginInProgress = () => {
+    try {
+        const lockData = JSON.parse(fs.readFileSync(LOCK_FILE, 'utf8'));
+        if (lockData.caller !== 'login') return false;
+        process.kill(lockData.pid, 0); // throws if the login process is gone
+        return true;
+    } catch (_) {
+        return false;
+    }
+};
+
+/**
+ * PIDs of the main (non-helper) Chrome process running on our profile.
+ */
+const findProfileChromePids = () => {
+    const escapedDir = USER_DATA_DIR.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    try {
+        return execFileSync('pgrep', ['-f', `Contents/MacOS/Google Chrome .*--user-data-dir=${escapedDir}`], { encoding: 'utf8', timeout: 3000 })
+            .split('\n').map(p => parseInt(p, 10)).filter(Boolean);
+    } catch (_) {
+        return []; // pgrep exits 1 when nothing matches
+    }
+};
+
+/**
+ * Make the 1Password extension able to talk to the desktop app. With a custom --user-data-dir,
+ * Chrome looks for native messaging manifests inside that directory, not the default one.
+ */
+const linkOnePasswordNativeHost = () => {
+    const manifest = 'com.1password.1password.json';
+    const source = path.join(process.env.HOME || '', 'Library/Application Support/Google/Chrome/NativeMessagingHosts', manifest);
+    if (!fs.existsSync(source)) return;
+    const targetDir = path.join(USER_DATA_DIR, 'NativeMessagingHosts');
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.copyFileSync(source, path.join(targetDir, manifest));
+};
+
+/**
+ * Opens the profile in plain Chrome (not Playwright-driven) for a manual login. Without Playwright
+ * there is no --enable-automation or --disable-extensions, so Google sign-in works and extensions
+ * like 1Password (passkeys) load. Waits until the user quits Chrome, or presses Enter.
  */
 const loginAndSaveState = async () => {
     logger.log('Opening Chrome browser for manual login...');
-    
-    // Clean up any zombies first
-    killZombieChromeProcesses();
-    // Invalidate old token cache
-    invalidateCachedToken();
-    
+
     acquireLock('login');
+    // Keep the lock fresh so scheduled syncs never consider it stale during a long login
+    const heartbeat = setInterval(() => {
+        try {
+            fs.writeFileSync(LOCK_FILE, JSON.stringify({ pid: process.pid, caller: 'login', timestamp: Date.now() }), 'utf8');
+        } catch (_) {}
+    }, 30000);
+
     try {
-        const context = await chromium.launchPersistentContext(USER_DATA_DIR, {
-            channel: 'chrome',
-            headless: false,
-            args: CHROME_ARGS,
-            acceptDownloads: true,
-            bypassCSP: false,
-            storageState: undefined,
-        });
-        
-        const page = context.pages()[0] || await context.newPage();
-        
-        await page.goto('https://wolt.com/');
-        
+        killZombieChromeProcesses();
+        invalidateCachedToken();
+        fs.mkdirSync(USER_DATA_DIR, { recursive: true });
+        linkOnePasswordNativeHost();
+
+        execFileSync('open', [
+            '-n', '-a', 'Google Chrome', '--args',
+            // Same cookie encryption as the headless sync runs, or they can't read this login
+            '--password-store=basic',
+            '--use-mock-keychain',
+            '--no-first-run',
+            '--no-default-browser-check',
+            `--user-data-dir=${USER_DATA_DIR}`,
+            'https://wolt.com/',
+        ], { timeout: 10000 });
+
+        let pids = [];
+        for (const deadline = Date.now() + 15000; !pids.length && Date.now() < deadline;) {
+            await new Promise(resolve => setTimeout(resolve, 500));
+            pids = findProfileChromePids();
+        }
+        if (!pids.length) throw new Error('Chrome did not start');
+
         logger.log('\n=== MANUAL LOGIN REQUIRED ===');
-        logger.log('Please log in to Wolt in the browser window.');
-        logger.log('After logging in successfully, press Enter in this terminal...\n');
-        
-        await new Promise(resolve => {
-            process.stdin.once('data', () => resolve());
-        });
-        
+        logger.log('Log in to Wolt in the Chrome window (1Password can be installed there for passkeys).');
+        logger.log('When done, quit Chrome (⌘Q), or press Enter here to close it.\n');
+
+        let enterPressed = false;
+        const onData = () => { enterPressed = true; };
+        process.stdin.once('data', onData);
+
+        while (findProfileChromePids().length) {
+            if (enterPressed) {
+                // SIGTERM makes Chrome shut down cleanly and flush cookies to disk
+                for (const pid of findProfileChromePids()) {
+                    try { process.kill(pid, 'SIGTERM'); } catch (_) {}
+                }
+                enterPressed = false;
+            }
+            await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+        process.stdin.removeListener('data', onData);
+        process.stdin.pause();
+
         logger.log(`✓ Session saved to Chrome profile at ${USER_DATA_DIR}`);
-        
-        await context.close();
     } finally {
+        clearInterval(heartbeat);
         releaseLock();
     }
 };
@@ -223,23 +356,21 @@ const extractBearerFromBrowser = async () => {
         throw new Error('No saved session found. Please run: node woltAuth.js login');
     }
     
+    if (isLoginInProgress()) {
+        throw new Error('Wolt login in progress (npm run wolt:login) - not launching Chrome');
+    }
+
     logger.log('Launching Chrome to extract bearer token...');
-    
+
     // Clean up zombies before launching
     killZombieChromeProcesses();
     
     acquireLock('extractBearer');
     let context;
+    let closeBrowser;
     try {
-        context = await chromium.launchPersistentContext(USER_DATA_DIR, {
-            channel: 'chrome',
-            headless: true,
-            args: CHROME_ARGS,
-            acceptDownloads: true,
-            bypassCSP: false,
-            storageState: undefined,
-        });
-        
+        ({ context, close: closeBrowser } = await launchHeadlessChrome());
+
         const page = context.pages()[0] || await context.newPage();
         
         let bearer = null;
@@ -331,9 +462,9 @@ const extractBearerFromBrowser = async () => {
         
         logger.log(`Browser session: ${apiRequestCount} requests, token captured: ${tokenCaptured}, login redirect: ${isOnLoginPage}`);
         
-        await context.close();
+        await closeBrowser();
         releaseLock();
-        
+
         if (!bearer) {
             if (isOnLoginPage) {
                 throw new Error('Session expired - Wolt redirected to login page. Please run: npm run wolt:login');
@@ -347,8 +478,8 @@ const extractBearerFromBrowser = async () => {
         return bearer;
         
     } catch (error) {
-        if (context) {
-            try { await context.close(); } catch (_) {}
+        if (closeBrowser) {
+            try { await closeBrowser(); } catch (_) {}
         }
         releaseLock();
         throw error;
