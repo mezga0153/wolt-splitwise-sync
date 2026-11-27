@@ -184,7 +184,7 @@ pm2 save
 2. **Order Fetching**: Each run trades the refresh token for a fresh access token (one HTTP call, no browser) and hits Wolt's API
 3. **Smart Filtering**: Only grabs group orders you haven't processed
 4. **Name Matching**: Maps Wolt names to expense group members via aliases
-5. **Expense Creation**: Calls SplitCodex (or Splitwise) API to create expenses
+5. **Expense Creation**: Sends the order to SplitCodex's Wolt import, which adds it itemised (every item for whoever ordered it, delivery & fees split equally, paid by the order's host) and refuses an order it already has. No script? SplitCodex's Wolt bookmarklet (Settings → Wolt group orders) does the same from your browser
 6. **Tracking**: Saves processed order IDs to avoid duplicates
 7. **Notifications**: Emails you a summary (if configured)
 

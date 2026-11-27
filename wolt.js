@@ -52,7 +52,34 @@ const getOrderHistory = async (limit = 50) => {
     return orderIds;
 };
 
+/**
+ * Trim a Wolt order (from getOrder) to what SplitCodex's Wolt import takes: the same shape the
+ * SplitCodex bookmarklet sends. Wolt lists a person once per item row.
+ */
+const toImportOrder = (order) => {
+    const paid = new Date(order.payment_time.$date);
+    return {
+        purchaseId: order.order_id,
+        ...(order.order_number != null && { orderNumber: String(order.order_number) }),
+        venueName: order.venue_name,
+        date: paid.toLocaleDateString('sv-SE'), // YYYY-MM-DD in local time
+        currencyCode: order.currency,
+        totalMinor: order.total_price,
+        members: [...[].concat(order.group.my_member), ...order.group.other_members].map(member => ({
+            name: [member.first_name, member.last_name].filter(Boolean).join(' ') || '?',
+            isHost: Boolean(member.is_host),
+            items: (member.items || []).map(item => ({
+                name: item.name,
+                options: (item.options || []).flatMap(option => (option.values || []).map(value => value.name)),
+                count: Math.max(1, item.count || 1),
+                totalMinor: item.end_amount,
+            })),
+        })),
+    };
+};
+
 module.exports = {
     getOrder,
     getOrderHistory,
+    toImportOrder,
 };
