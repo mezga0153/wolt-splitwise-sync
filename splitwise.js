@@ -20,9 +20,10 @@ const getGroupMembers = async () => {
 /**
  * Create an expense with an unequal split. Throws on failure, so the order isn't marked processed.
  */
-const addExpense = async (description, totalAmount, splits, date = new Date()) => {
+const addExpense = async (description, totalAmount, splits, date = new Date(), details = {}) => {
     const expense = await splitwise.createExpense({
         description,
+        ...(details.notes && { details: details.notes }),
         group_id: groupId,
         cost: totalAmount.toFixed(2),
         currency_code: 'EUR',

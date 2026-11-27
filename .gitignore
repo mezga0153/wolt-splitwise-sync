@@ -55,3 +55,4 @@ coverage/
 .wolt-session.json.*.tmp
 .wolt-refresh.lock
 .wolt-auth-alert-sent
+.sync.lock

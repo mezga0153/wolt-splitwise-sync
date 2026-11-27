@@ -33,7 +33,8 @@ PM2 is a process manager for Node.js - super simple and handles everything for y
 ### The Schedule
 
 `ecosystem.config.json` defines **two** PM2 apps that run the same `split.js`. Their
-hours never overlap, so only one is ever running:
+scheduled hours never overlap. `pm2 start` does launch both at the same moment, though, so
+`split.js` holds a lock (`.sync.lock`) and a second sync that finds it skips its run:
 
 | App | Cron | When it runs |
 |-----|------|--------------|
