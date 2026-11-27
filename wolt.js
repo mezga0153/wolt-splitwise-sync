@@ -1,113 +1,58 @@
 require('dotenv').config();
-const axios = require('axios');
-const woltAuth = require('./woltAuth');
+const { getWoltBearer, WoltLoginRequiredError } = require('./woltAuth');
 const logger = require('./logger');
 
+const getBearerToken = () =>
+    // A token from .env overrides the saved session (handy for debugging)
+    process.env.WOLT_AUTH_BEARER_TOKEN || getWoltBearer();
+
 /**
- * Get the bearer token. Uses disk-cached token when fresh, otherwise launches
- * Chrome to extract a new one from the saved browser session.
+ * GET a Wolt API endpoint as the logged-in user. On a 401 the access token is refreshed once
+ * and the request retried; a second 401 means the session itself is gone.
  */
-const getBearerToken = async () => {
-    // Use token from .env if available (for backward compatibility / overrides)
-    if (process.env.WOLT_AUTH_BEARER_TOKEN) {
-        logger.log('Using bearer token from .env file');
-        return process.env.WOLT_AUTH_BEARER_TOKEN;
-    }
+const woltGet = async (url, params) => {
+    const fullUrl = `${url}?${new URLSearchParams(params)}`;
+    for (let attempt = 1; ; attempt++) {
+        const response = await fetch(fullUrl, {
+            headers: {
+                accept: 'application/json',
+                'app-language': 'en',
+                authorization: attempt === 1 ? await getBearerToken() : await getWoltBearer({ forceRefresh: true }),
+            },
+            signal: AbortSignal.timeout(20000),
+        });
 
-    const maxAttempts = 2;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        try {
-            logger.log(`Getting bearer token (attempt ${attempt})...`);
-            const token = await woltAuth.getWoltBearer();
-            if (token) {
-                logger.log('Successfully obtained bearer token');
-                return token;
-            }
-        } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            logger.error(`Attempt ${attempt} failed:`, msg);
+        if (response.status === 401 && attempt === 1 && !process.env.WOLT_AUTH_BEARER_TOKEN) continue;
+        if (response.status === 401) throw new WoltLoginRequiredError('Wolt API returned 401 Unauthorized');
 
-            if (attempt < maxAttempts) {
-                // Invalidate cache and retry with fresh Chrome launch
-                woltAuth.invalidateCachedToken();
-                await new Promise(resolve => setTimeout(resolve, 2000));
-            } else {
-                throw err;
-            }
+        const body = await response.json().catch(() => null);
+        if (!response.ok || body?.error) {
+            throw new Error(`Wolt API ${new URL(url).pathname} failed: HTTP ${response.status}${body?.error ? ` (${body.error})` : ''}`);
         }
+        return body;
     }
+};
 
-    throw new Error('Failed to obtain bearer token');
+const getOrder = async (orderId) => {
+    const data = await woltGet('https://restaurant-api.wolt.com/v2/order_details/by_ids', { purchases: orderId });
+    if (!data?.order_details?.length) {
+        throw new Error(`No order details found for ${orderId}`);
+    }
+    return data;
+};
+
+/**
+ * Returns the purchase IDs of the most recent orders, newest first.
+ */
+const getOrderHistory = async (limit = 50) => {
+    logger.log(`Fetching order history (limit: ${limit})...`);
+    const data = await woltGet('https://consumer-api.wolt.com/order-tracking-api/v1/order_history/', { limit });
+    const orderIds = (data?.orders || []).map(order => order.purchase_id).filter(Boolean);
+    logger.log(`✓ Found ${orderIds.length} orders in history`);
+    return orderIds;
 };
 
 module.exports = {
-    getOrder: async (order_id) => {
-        try {
-            const bearerToken = await getBearerToken();
-            
-            logger.log('Making request to Wolt API for order:', order_id);
-            const response = await axios.get('https://restaurant-api.wolt.com/v2/order_details/by_ids', {
-                params: {
-                    purchases: order_id,
-                },
-                headers: {
-                    'accept': 'application/json, text/plain, */*',
-                    'accept-language': 'en-US,en;q=0.9,sl;q=0.8,en-GB;q=0.7',
-                    'app-language': 'en',
-                    'authorization': bearerToken,
-                }
-            });
-
-            if (response.data.error) {
-                throw new Error(response.data.error);
-            }
-
-            if (!response.data.order_details || response.data.order_details.length === 0) {
-                throw new Error('No order details found');
-            }
-
-            return response.data;
-        } catch (error) {
-            logger.error('Error making the request:', error.response ? error.response.data : error.message);
-            process.exit(1);
-        }
-    },
-    
-    getOrderHistory: async (limit = 50) => {
-        try {
-            const bearerToken = await getBearerToken();
-            
-            logger.log(`Fetching order history (limit: ${limit})...`);
-            const response = await axios.get('https://consumer-api.wolt.com/order-tracking-api/v1/order_history/', {
-                params: {
-                    limit: limit,
-                },
-                headers: {
-                    'accept': 'application/json, text/plain, */*',
-                    'accept-language': 'en-US,en;q=0.9,sl;q=0.8,en-GB;q=0.7',
-                    'app-language': 'en',
-                    'authorization': bearerToken,
-                }
-            });
-
-            if (response.data.error) {
-                throw new Error(response.data.error);
-            }
-
-            // Extract order IDs from the response
-            // The API returns "orders" not "results"
-            const orders = response.data.orders || [];
-            logger.log(`✓ Found ${orders.length} orders in history`);
-            
-            // Return all order IDs (we'll filter for group orders later when we fetch details)
-            // The order ID field is "purchase_id"
-            const orderIds = orders.map(order => order.purchase_id).filter(Boolean);
-            logger.log(`✓ ${orderIds.length} orders available for processing`);
-            
-            return orderIds;
-        } catch (error) {
-            logger.error('Error fetching order history:', error.response ? error.response.data : error.message);
-            throw error;
-        }
-    }
-}
+    getOrder,
+    getOrderHistory,
+};

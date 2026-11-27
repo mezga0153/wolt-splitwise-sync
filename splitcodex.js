@@ -1,5 +1,4 @@
 require('dotenv').config();
-const axios = require('axios');
 const crypto = require('crypto');
 const logger = require('./logger');
 
@@ -7,84 +6,69 @@ const baseURL = process.env.SPLITCODEX_URL || 'https://split.coincodex.com';
 const apiKey = process.env.SPLITCODEX_API_KEY;
 const groupId = process.env.SPLITCODEX_GROUP_ID;
 
-const client = axios.create({
-    baseURL: `${baseURL}/api`,
-    timeout: 15000,
-    headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`,
-    },
-});
+const request = async (method, urlPath, { body, headers } = {}) => {
+    const response = await fetch(`${baseURL}/api${urlPath}`, {
+        method,
+        headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+            ...headers,
+        },
+        body: body && JSON.stringify(body),
+        signal: AbortSignal.timeout(15000),
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+        const detail = data ? JSON.stringify(data) : response.statusText;
+        throw new Error(`SplitCodex ${method} ${urlPath} failed: HTTP ${response.status} ${detail}`);
+    }
+    return data;
+};
 
 /**
  * Fetch group members. Returns { "Full Name": userId } matching splitwise.js interface.
  */
 const getGroupMembers = async () => {
-    try {
-        const response = await client.get(`/groups/${groupId}`);
-        const { group } = response.data;
-
-        return group.members.reduce((acc, member) => ({
-            ...acc,
-            [member.name]: member.userId,
-        }), {});
-    } catch (error) {
-        logger.error('Error fetching SplitCodex group members:', error.response?.data || error.message);
-        throw error;
-    }
+    const { group } = await request('GET', `/groups/${groupId}`);
+    return Object.fromEntries(group.members.map(member => [member.name, member.userId]));
 };
 
 /**
  * Create an expense in SplitCodex.
- * Matches splitwise.js interface: addExpense(description, totalAmount, splits)
+ * Matches splitwise.js interface: addExpense(description, totalAmount, splits, date)
  * where splits = [{ user_id, paid_share, owed_share }] with amounts in EUR (decimal).
  */
-const addExpense = async (description, totalAmount, splits) => {
+const addExpense = async (description, totalAmount, splits, date = new Date()) => {
+    // Unequal split; shares are minor units as numeric strings
+    const shares = {};
+    for (const s of splits) {
+        if (s.owed_share > 0) shares[s.user_id] = String(Math.round(s.owed_share * 100));
+    }
+    // The sum of the shares is the authoritative total, and the payer pays exactly that
+    const totalMinor = Object.values(shares).reduce((a, b) => a + Number(b), 0);
+    const payers = splits
+        .filter(s => s.paid_share > 0)
+        .map(s => ({ userId: s.user_id, amountMinor: String(totalMinor) }));
+
     try {
-        const payers = splits
-            .filter(s => s.paid_share > 0)
-            .map(s => ({
-                userId: s.user_id,
-                amountMinor: String(Math.round(s.paid_share * 100)),
-            }));
-
-        // Build unequal split definition: shares must be numeric strings
-        const shares = {};
-        for (const s of splits) {
-            if (s.owed_share > 0) {
-                shares[s.user_id] = String(Math.round(s.owed_share * 100));
-            }
-        }
-
-        // Use sum of rounded shares as the authoritative total to avoid
-        // floating point rounding mismatches (e.g. 4 × 19.36 ≠ 77.42 exactly).
-        // Also align payer amount to the same total.
-        const totalMinor = Object.values(shares).reduce((a, b) => a + parseInt(b), 0);
-        const alignedPayers = payers.map(p => ({ ...p, amountMinor: String(totalMinor) }));
-
-        const expenseData = {
-            description,
-            amountMinor: totalMinor,
-            date: new Date().toISOString().slice(0, 10),
-            splitDef: { type: 'unequal', shares },
-            payers: alignedPayers,
-        };
-
-        const response = await client.post(`/groups/${groupId}/expenses`, expenseData, {
-            headers: {
-                'Idempotency-Key': crypto.randomUUID(),
+        await request('POST', `/groups/${groupId}/expenses`, {
+            body: {
+                description,
+                amountMinor: totalMinor,
+                date: date.toISOString().slice(0, 10),
+                splitDef: { type: 'unequal', shares },
+                payers,
             },
+            headers: { 'Idempotency-Key': crypto.randomUUID() },
         });
-
-        const payer = splits.find(s => s.paid_share > 0);
-        const owedBy = splits.filter(s => s.owed_share > 0 && s.paid_share === 0);
-
-        logger.log(`   ✓ SplitCodex expense created: ${description} (€${totalAmount.toFixed(2)})`);
-        logger.log(`     Split among ${splits.length} people - ${owedBy.length} owe the payer`);
     } catch (error) {
-        logger.error('Error creating SplitCodex expense:', error.response?.data || error.message);
+        logger.error('Error creating SplitCodex expense:', error.message);
         throw error;
     }
+
+    const owedBy = splits.filter(s => s.owed_share > 0 && s.paid_share === 0);
+    logger.log(`   ✓ SplitCodex expense created: ${description} (€${totalAmount.toFixed(2)})`);
+    logger.log(`     Split among ${splits.length} people - ${owedBy.length} owe the payer`);
 };
 
 module.exports = {

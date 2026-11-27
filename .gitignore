@@ -49,4 +49,9 @@ Thumbs.db
 # Test files
 coverage/
 .nyc_output/
-.wolt-token-cache.json
+
+# Wolt auth state (contains a live refresh token)
+.wolt-session.json
+.wolt-session.json.*.tmp
+.wolt-refresh.lock
+.wolt-auth-alert-sent

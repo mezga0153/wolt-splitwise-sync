@@ -136,7 +136,7 @@ const sendAuthErrorEmail = async (subject, errorDetails) => {
     // Skip if email not configured
     if (!SMTP_USERNAME || !SMTP_PASSWORD) {
         logger.log('   ℹ️  Email not configured, skipping auth error notification');
-        return;
+        return false;
     }
 
     try {
@@ -156,21 +156,17 @@ ${errorDetails}
 HOW TO FIX:
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-1. SSH into your server (if running remotely)
-2. Navigate to the project directory
-3. Run: npm run wolt:login
-4. Log in to Wolt in the browser window that opens
-5. Press Enter in the terminal once logged in
-6. The sync will resume automatically on the next scheduled run
+1. On the computer running the sync, go to the project directory
+2. Run: npm run wolt:login
+3. Log in to Wolt in the Chrome window that opens
+4. Quit Chrome (Cmd+Q) once you're logged in
+5. The sync will resume automatically on the next scheduled run
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 Time: ${new Date().toLocaleString()}
 
-This issue typically occurs when:
-- The saved browser session cookies have been invalidated by Wolt
-- More than ~7 days have passed without activity
-- Wolt has updated their authentication system
+You'll only get this email once per expiry.
 `;
 
         await transporter.sendMail({
@@ -181,8 +177,10 @@ This issue typically occurs when:
         });
 
         logger.log('   ✓ Authentication error email sent');
+        return true;
     } catch (error) {
         logger.error('   ⚠️  Failed to send auth error email:', error.message);
+        return false;
     }
 };
 

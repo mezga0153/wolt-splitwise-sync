@@ -1,151 +1,62 @@
-# Wolt to Splitwise Auto-Sync
+# Wolt Authentication
 
-This project automatically syncs your Wolt group orders to Splitwise. It uses Playwright with your **real Chrome browser** to manage Wolt authentication, and tracks which orders have been processed to avoid duplicates.
+The sync talks to Wolt's API as you, using the same tokens Wolt's website uses:
 
-## Features
+- an **access token** (a JWT, valid ~30 minutes), sent as `Authorization: Bearer ...`
+- a **refresh token**, traded at `https://authentication.wolt.com/v1/wauth2/access_token`
+  (`grant_type=refresh_token`) for a new access token **and a new refresh token**
 
-- 🔄 **Automatic sync**: Fetches your latest Wolt orders and adds new ones to Splitwise
-- 📊 **Smart tracking**: Remembers which orders have been processed to avoid duplicates
-- 🌐 **Real Chrome**: Uses your actual Chrome browser to avoid authentication issues
-- 👥 **Group order splitting**: Automatically splits group orders among participants
-- 📧 **Email notifications**: Optional email alerts on success or errors
+No browser runs during a sync. Chrome is only used once, to log in.
 
-## Initial Setup
-
-1. **Install dependencies** (if not already done):
-   ```bash
-   npm install
-   ```
-
-2. **Perform one-time login**:
-   ```bash
-   npm run wolt:login
-   ```
-   
-   This will:
-   - Open your real Chrome browser (not Chromium, to avoid security warnings)
-   - Navigate to wolt.com
-   - Wait for you to log in manually (OTP/email/etc.)
-   - Press Enter in the terminal once you're logged in
-   - Save your session to `wolt-chrome-profile/` directory
-
-3. **Configure user aliases**:
-   ```bash
-   cp aliases.json.example aliases.json
-   ```
-   
-   Then edit `aliases.json` to map Wolt usernames to Splitwise names:
-   ```json
-   {
-       "John Doe": ["j undefined", "John Smith"],
-       "Jane Developer": ["jane undefined"]
-   }
-   ```
-
-4. **Test the authentication** (optional):
-   ```bash
-   npm run wolt:test
-   ```
-   
-   This will verify that the bearer token can be extracted from your saved session.
-
-## Usage
-
-### Syncing Orders
-
-Simply run:
-
-```bash
-npm start
-```
-
-The app will automatically:
-
-1. Fetch your latest 50 Wolt orders from the API
-2. Check which orders have already been processed
-3. Process only new group orders
-4. Add them to Splitwise
-5. Track processed orders to avoid duplicates on future runs
-
-### Managing Processed Orders
-
-**List all processed orders:**
-
-```bash
-npm run orders:list
-```
-
-**Reset processed orders** (will process all orders again):
-
-```bash
-npm run orders:reset
-```
-
-### When your session expires
-
-If you get authentication errors, simply run the login command again:
+## Logging in
 
 ```bash
 npm run wolt:login
 ```
 
-## How it works
+1. Google Chrome opens on its own profile (`wolt-chrome-profile/`) at wolt.com. It's plain
+   Chrome, not driven by Playwright, so Google sign-in works and extensions load. To use a
+   1Password passkey, install the 1Password extension in that window once; the login script
+   links it to the 1Password desktop app automatically.
+2. Log in to Wolt.
+3. Quit Chrome (⌘Q), or press Enter in the terminal.
+4. The script reads Wolt's token cookies (`__wtoken`, `__wrtoken`) from the profile and saves
+   them to `.wolt-session.json`.
 
-1. **First login**: Playwright opens your **real Chrome browser** (not Chromium) where you log in once
-   - Uses `channel: 'chrome'` to avoid "This browser or app may not be secure" warnings
-   - Looks and behaves exactly like your normal Chrome
-2. **Session persistence**: Your authenticated session (cookies, localStorage, etc.) is saved to `wolt-chrome-profile/` directory
-3. **Token extraction**: When needed, Playwright loads your saved Chrome profile in headless mode and intercepts network requests to capture the bearer token
-4. **Automatic reuse**: The token is cached in memory for the duration of your app's execution
+Check the saved session at any time (this does a real token refresh):
 
-## Email Notifications (Optional)
+```bash
+npm run wolt:test
+```
 
-The app can send email notifications on success or errors. To enable:
+## How a sync authenticates
 
-1. Add SMTP credentials to your `.env` file:
-   ```
-   SMTP_SERVER=smtp.your-provider.com
-   SMTP_PORT=465
-   SMTP_USERNAME=your_smtp_username
-   SMTP_PASSWORD=your_smtp_password
-   MAIL_FROM=noreply@example.com
-   MAIL_TO=your-email@example.com
-   ```
+1. Read `.wolt-session.json`. If the access token has more than 2 minutes left, use it.
+2. Otherwise POST the refresh token to Wolt, and atomically rewrite `.wolt-session.json` with the
+   new access and refresh tokens. A lock file (`.wolt-refresh.lock`) makes sure two processes
+   never spend the same refresh token: Wolt rotates it, so the old one stops working.
+3. If Wolt rejects the refresh token, the session is gone: the sync sends **one** "log in again"
+   email (`.wolt-auth-alert-sent` marks it as sent until a sync succeeds again) and exits.
 
-2. The app will automatically send:
-   - **Success emails** after processing orders (with summary)
-   - **Error emails** when something goes wrong (with details)
-
-3. Leave `SMTP_USERNAME` and `SMTP_PASSWORD` empty to disable email notifications
-
-   Compatible with: Gmail, Outlook, SendGrid, Mailgun, or any SMTP provider
+Network errors and timeouts are treated as "offline" and don't send email.
 
 ## Files
 
-- `woltAuth.js` - Handles browser automation and token extraction
-- `emailNotifier.js` - Sends email notifications on success/error
-- `wolt-chrome-profile/` - Chrome profile directory storing your authenticated session (gitignored)
-- `.env` - Configuration file (Splitwise API, SMTP settings, etc.)
-
-## Security Note
-
-The `wolt-chrome-profile/` directory contains your authenticated session data. Make sure it's:
-- Added to `.gitignore` (don't commit it!)
-- Kept secure on your local machine
-- Treated like a password
+| File | What it is |
+| --- | --- |
+| `woltAuth.js` | Login and token refresh |
+| `.wolt-session.json` | Access + refresh token. **Treat it like a password** (gitignored, mode 600) |
+| `wolt-chrome-profile/` | Chrome profile used for logging in (gitignored) |
 
 ## Troubleshooting
 
-**"No saved session found"**
+**"No saved Wolt session"** or **"Wolt rejected the refresh token"**: run `npm run wolt:login`.
 
-- Run `npm run wolt:login` to create a session
+**"Chrome is already running on the Wolt profile"**: quit the Chrome window that's using
+`wolt-chrome-profile/` and run the login again.
 
-**"Could not capture bearer token"**
+**"No Wolt login found in the browser profile"**: the login didn't finish before Chrome was
+closed. Run `npm run wolt:login` and make sure you're logged in on wolt.com before quitting.
 
-- Your session may have expired
-- Run `npm run wolt:login` again
-
-**"Chrome not found"**
-
-- Make sure Google Chrome is installed on your system
-- Playwright will use your system Chrome (not its own Chromium)
+**Debugging with a specific token**: set `WOLT_AUTH_BEARER_TOKEN="Bearer ..."` in `.env` to bypass
+the saved session.

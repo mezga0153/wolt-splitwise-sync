@@ -54,7 +54,7 @@ npm install
 ```bash
 npm run wolt:login
 ```
-A Chrome window opens → Log in → Press Enter → Done! 🎊
+A Chrome window opens → Log in (1Password passkeys work here) → Quit Chrome (⌘Q) → Done! 🎊
 
 ### Step 3: Configure Your Backend
 
@@ -137,22 +137,22 @@ Then watch the magic happen:
 | `npm run orders:list` | Shows processed orders | When you're curious |
 | `npm run orders:reset` | Clears history | When you want chaos |
 | `npm run wolt:login` | Re-login to Wolt | When session expires |
-| `npm run wolt:test` | Test bearer token | When feeling paranoid |
+| `npm run wolt:test` | Check the saved Wolt session still works | When feeling paranoid |
 
 ## 🐛 When Things Go Wrong
 
-### "Could not find user for Wolt name"
+### "Could not find a SplitCodex member for Wolt name"
 **Translation:** Someone's name doesn't match 🤦
 
-**Fix:** Add them to `aliases.json`. The error message literally tells you what to add. Just copy-paste it. You got this! 💪
+**Fix:** Add them to `aliases.json` (matching ignores case and accents). The order is skipped and you get an email; after adding the alias, run `node manageOrders.js remove <order_id>` so the next sync picks it up. You got this! 💪
 
-### "No saved session found"
-**Translation:** Your Wolt login expired (or you never logged in)
+### "No saved Wolt session" / "Wolt rejected the refresh token"
+**Translation:** Your Wolt login expired (or you never logged in). You get one email about it, not one per run.
 
 **Fix:** `npm run wolt:login` and log in again. Takes 30 seconds.
 
 ### "This browser or app may not be secure"
-**Translation:** This should never happen because we use your REAL Chrome, not some sketchy bot browser
+**Translation:** This should never happen because the login opens your REAL Chrome, not a Playwright-driven one
 
 **Fix:** If you see this, something went wrong. Open an issue and include a screenshot of your error. Or just try logging in again.
 
@@ -180,8 +180,8 @@ pm2 save
 
 ## 🤓 How It Works (For The Nerds)
 
-1. **Authentication**: Uses Playwright to launch your real Chrome, saves the session
-2. **Order Fetching**: Hits Wolt's API with your bearer token
+1. **Authentication**: `wolt:login` opens plain Chrome once; afterwards Wolt's refresh token is saved to `.wolt-session.json`
+2. **Order Fetching**: Each run trades the refresh token for a fresh access token (one HTTP call, no browser) and hits Wolt's API
 3. **Smart Filtering**: Only grabs group orders you haven't processed
 4. **Name Matching**: Maps Wolt names to expense group members via aliases
 5. **Expense Creation**: Calls SplitCodex (or Splitwise) API to create expenses
@@ -194,14 +194,15 @@ pm2 save
 .
 ├── split.js              # Main orchestrator 🎭
 ├── wolt.js               # Wolt API wrapper 🍔
-├── woltAuth.js           # Chrome automation magic 🤖
+├── woltAuth.js           # Wolt login + token refresh 🔑
 ├── splitcodex.js         # SplitCodex API backend 💰 (default)
 ├── splitwise.js          # Splitwise API backend 💸 (alternative)
 ├── orderTracker.js       # Keeps track of what's done ✅
 ├── emailNotifier.js      # Your personal assistant 📧
 ├── aliases.json          # Name translator 📛
 ├── processed_orders.json # The receipts 🧾
-└── wolt-chrome-profile/  # Chrome's secret hideout 🕵️
+├── .wolt-session.json    # Wolt refresh token - treat like a password 🔐
+└── wolt-chrome-profile/  # Chrome profile used for logging in 🕵️
 ```
 
 ## 🙏 Credits
